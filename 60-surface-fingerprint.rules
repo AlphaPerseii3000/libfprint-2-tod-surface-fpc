@@ -1,0 +1,6 @@
+# Microsoft Surface Type Cover Fingerprint Sensor (FPC TSD TX)
+# Keep USB power/control=on so Interface 1 does not aggressively autosuspend during capture
+SUBSYSTEM=="usb", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="09c2", TEST=="power/control", ATTR{power/control}="on", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="09c3", TEST=="power/control", ATTR{power/control}="on", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="07e4", TEST=="power/control", ATTR{power/control}="on", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="07e5", TEST=="power/control", ATTR{power/control}="on", TAG+="uaccess"
