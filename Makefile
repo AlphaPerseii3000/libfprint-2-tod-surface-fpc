@@ -1,7 +1,7 @@
 CC          ?= gcc
 PKG         := libfprint-2-tod-1 glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 gusb
 CFLAGS      := -O2 -Wall -Wextra -Wno-unused-parameter -fPIC $(shell pkg-config --cflags $(PKG))
-LDFLAGS_TOD := -shared $(shell pkg-config --libs $(PKG))
+LDFLAGS_TOD := -shared $(shell pkg-config --libs $(PKG)) -lm
 
 TARGET      := libfprint-2-tod-surface-fpc.so
 TOD_DIR     ?= $(shell pkg-config --variable=tod_driversdir libfprint-2-tod-1 2>/dev/null || echo /usr/lib/x86_64-linux-gnu/libfprint-2/tod-1)

@@ -61,7 +61,7 @@ sudo make uninstall
 
 ## Enroll, Verify & Enable System Authentication
 
-1. **Enroll a finger** (8 taps — center your finger on the sensor and lift clearly between taps):
+1. **Enroll a finger** (12 taps — center your finger on the sensor and slightly vary angle/position between taps):
    ```bash
    fprintd-enroll
    ```
@@ -95,7 +95,7 @@ The Surface Type Cover MCU manages the FPC capacitive sensor internally and expo
 | `07 00` (`0x0007`) | Packet 0: 64B (`07 10 <err:u16> <size:u16>` + 58 px)<br>Packets 1..N: ≤64B (`<hdr:u16>` + ≤62 px) | Wait for finger touch and stream raw 8-bit grayscale image (508 DPI) |
 | `08 00` (`0x0008`) | 4 bytes (`08 10 00 00`) | Cancel / reset active capture |
 
-For FPC1020/FPC1021 sensors, the driver also applies 8-column edge-stripe compensation and contrast normalization before handing the native 508 DPI (`20.0 ppmm`) image to `libfprint`'s NBIS matcher (`bz3_threshold = 20`).
+For FPC1020/FPC1021 sensors, the driver also applies 8-column edge-stripe compensation, local adaptive contrast normalization, and a 7 px feathered 16 px white border before handing the native 508 DPI (`20.0 ppmm`) image to `libfprint`'s NBIS matcher (`bz3_threshold = 15`, 12 enroll stages) so `mindtct` retains real minutiae near the sensor edges without introducing rectangular border artifacts.
 
 ### Standalone Diagnostic Tool
 
@@ -122,7 +122,7 @@ sudo python3 tools/probe.py --capture test.pgm
 * **Frequent `enroll-finger-not-centered`:**
   * The FPC1021 sensor area is 8 mm × 8 mm; press the pad of your finger squarely over the sensor rather than the fingertip edge.
 * **Tuning matching strictness:**
-  * Adjust `img_class->bz3_threshold` in [`surface_fpc.c`](surface_fpc.c) (default `20`; increase for stricter matching, decrease if genuine scans are occasionally rejected), then run `make && sudo make install`.
+  * Adjust `img_class->bz3_threshold` in [`surface_fpc.c`](surface_fpc.c) (default `15`; increase for stricter matching, decrease if genuine scans are occasionally rejected), then run `make && sudo make install`.
 
 ---
 

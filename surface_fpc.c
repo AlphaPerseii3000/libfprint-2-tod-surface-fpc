@@ -9,8 +9,12 @@
 #define FP_COMPONENT "surface_fpc"
 
 #include <gmodule.h>
+#include <math.h>
 #include <string.h>
 #include <drivers_api.h>
+
+#define SURFACE_FPC_PAD_PX       16
+#define SURFACE_FPC_FEATHER_PX   7
 
 #define SURFACE_FPC_IFACE        1
 #define SURFACE_FPC_EP_IN        (0x03 | FPI_USB_ENDPOINT_IN)   /* 0x83 */
@@ -187,25 +191,83 @@ check_image_quality (const guint8 *buf, guint width, guint height)
   return (contrast >= 35 && cov_pct >= 30);
 }
 
+/* Local adaptive contrast normalization via integral images (radius=10) */
 static void
-normalize_contrast (guint8 *buf, gsize len)
+normalize_local_contrast (guint8 *buf, guint width, guint height)
 {
-  guint8 mn = 255, mx = 0;
+  const gint w = (gint) width;
+  const gint h = (gint) height;
+  const gint rad = 10;
+  const gint sw = w + 1;
 
-  for (gsize i = 0; i < len; i++)
+  g_autofree guint8 *src = g_memdup2 (buf, (gsize) w * h);
+  g_autofree gdouble *s1 = g_new0 (gdouble, (gsize) (w + 1) * (h + 1));
+  g_autofree gdouble *s2 = g_new0 (gdouble, (gsize) (w + 1) * (h + 1));
+
+  for (gint y = 0; y < h; y++)
     {
-      if (buf[i] < mn)
-        mn = buf[i];
-      if (buf[i] > mx)
-        mx = buf[i];
+      gdouble r1 = 0.0, r2 = 0.0;
+      for (gint x = 0; x < w; x++)
+        {
+          gdouble v = src[y * w + x];
+          r1 += v;
+          r2 += v * v;
+          s1[(y + 1) * sw + (x + 1)] = s1[y * sw + (x + 1)] + r1;
+          s2[(y + 1) * sw + (x + 1)] = s2[y * sw + (x + 1)] + r2;
+        }
     }
 
-  if (mx <= mn || (mx - mn) < 20)
-    return;
+  for (gint y = 0; y < h; y++)
+    {
+      gint y0 = MAX (0, y - rad);
+      gint y1 = MIN (h, y + rad + 1);
+      for (gint x = 0; x < w; x++)
+        {
+          gint x0 = MAX (0, x - rad);
+          gint x1 = MIN (w, x + rad + 1);
+          gint n = (y1 - y0) * (x1 - x0);
+          gdouble sum = s1[y1 * sw + x1] - s1[y0 * sw + x1]
+                        - s1[y1 * sw + x0] + s1[y0 * sw + x0];
+          gdouble sq  = s2[y1 * sw + x1] - s2[y0 * sw + x1]
+                        - s2[y1 * sw + x0] + s2[y0 * sw + x0];
+          gdouble mean = sum / n;
+          gdouble var = (sq / n) - mean * mean;
+          gdouble sd = var > 1.0 ? sqrt (var) : 1.0;
+          if (sd < 12.0)
+            sd = 12.0;
 
-  guint range = (guint) (mx - mn);
-  for (gsize i = 0; i < len; i++)
-    buf[i] = (guint8) (((guint) (buf[i] - mn) * 255u) / range);
+          gdouble nv = 128.0 + ((src[y * w + x] - mean) / sd) * 60.0;
+          if (nv < 0.0)
+            nv = 0.0;
+          else if (nv > 255.0)
+            nv = 255.0;
+          buf[y * w + x] = (guint8) (nv + 0.5);
+        }
+    }
+}
+
+/* Feather outer pixels into white to prevent false rectangular border minutiae */
+static void
+feather_edges_to_white (guint8 *buf, guint width, guint height, guint feather)
+{
+  for (guint y = 0; y < height; y++)
+    {
+      for (guint x = 0; x < width; x++)
+        {
+          guint d = x;
+          if (y < d)
+            d = y;
+          if (width - 1 - x < d)
+            d = width - 1 - x;
+          if (height - 1 - y < d)
+            d = height - 1 - y;
+          if (d < feather)
+            {
+              gdouble a = (gdouble) d / (gdouble) feather;
+              buf[y * width + x] = (guint8) (buf[y * width + x] * a + 255.0 * (1.0 - a) + 0.5);
+            }
+        }
+    }
 }
 
 /* ---------- Low-level USB helper ---------- */
@@ -544,7 +606,6 @@ static void
 submit_captured_image (FpiDeviceSurfaceFpc *self)
 {
   FpImageDevice *img_dev = FP_IMAGE_DEVICE (self);
-  gsize full_size = (gsize) self->width * self->height;
 
   if (self->apply_col_fix)
     fix_fpc_columns (self->img_buf, self->width, self->height);
@@ -556,10 +617,22 @@ submit_captured_image (FpiDeviceSurfaceFpc *self)
       return;
     }
 
-  normalize_contrast (self->img_buf, full_size);
+  normalize_local_contrast (self->img_buf, self->width, self->height);
+  feather_edges_to_white (self->img_buf, self->width, self->height, SURFACE_FPC_FEATHER_PX);
 
-  FpImage *img = fp_image_new (self->width, self->height);
-  memcpy ((void *) fp_image_get_data (img, NULL), self->img_buf, full_size);
+  /* Pad with white border so NBIS mindtct keeps real minutiae near the sensor edges */
+  guint pad = SURFACE_FPC_PAD_PX;
+  guint pw = self->width + 2 * pad;
+  guint ph = self->height + 2 * pad;
+  FpImage *img = fp_image_new (pw, ph);
+  guint8 *dst = (guint8 *) fp_image_get_data (img, NULL);
+
+  memset (dst, 255, (gsize) pw * ph);
+  for (guint y = 0; y < self->height; y++)
+    memcpy (dst + (gsize) (y + pad) * pw + pad,
+            self->img_buf + (gsize) y * self->width,
+            self->width);
+
   img->ppmm = 20.0; /* FPC1021 native 508 DPI */
   img->flags = FPI_IMAGE_NONE;
 
@@ -930,10 +1003,10 @@ fpi_device_surface_fpc_class_init (FpiDeviceSurfaceFpcClass *klass)
   dev_class->type = FP_DEVICE_TYPE_USB;
   dev_class->id_table = id_table;
   dev_class->scan_type = FP_SCAN_TYPE_PRESS;
-  dev_class->nr_enroll_stages = 8;
+  dev_class->nr_enroll_stages = 12;
   dev_class->temp_hot_seconds = -1;
 
-  img_class->bz3_threshold = 20;
+  img_class->bz3_threshold = 15;
   img_class->img_open = surface_fpc_open;
   img_class->img_close = surface_fpc_close;
   img_class->activate = surface_fpc_activate;
